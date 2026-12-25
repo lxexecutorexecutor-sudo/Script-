@@ -1,0 +1,1777 @@
+--[[
+    ORBITAL // CONTROL SYSTEM
+    Version: 1.0.0
+    Platform: Roblox Studio
+    Type: LocalScript
+    Install: StarterPlayer > StarterPlayerScripts
+
+    A standalone, responsive control interface for experiences you own or are
+    authorized to develop. This is a UI and client-side settings framework;
+    it does not contain executor APIs, remote exploitation, or server bypasses.
+
+    INPUT
+      RightShift : show / hide interface
+      Escape     : close interface
+      Drag       : move window from the title bar
+      Touch      : use the same controls on mobile
+
+    NOTES
+      Character settings are client-side and may be overridden by the server.
+      For competitive or production experiences, validate gameplay-affecting
+      settings on the server and expose only approved controls to players.
+]]
+
+--// SERVICES ---------------------------------------------------------------
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local SoundService = game:GetService("SoundService")
+local StarterGui = game:GetService("StarterGui")
+local GuiService = game:GetService("GuiService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+--// CONFIGURATION ----------------------------------------------------------
+
+local CONFIG = {
+    Name = "ORBITAL",
+    Subtitle = "CONTROL SYSTEM",
+    Version = "1.0.0",
+    ToggleKey = Enum.KeyCode.RightShift,
+    Accent = Color3.fromRGB(64, 226, 255),
+    Background = Color3.fromRGB(7, 10, 22),
+    Surface = Color3.fromRGB(13, 19, 37),
+    SurfaceRaised = Color3.fromRGB(22, 31, 56),
+    Stroke = Color3.fromRGB(43, 61, 91),
+    Text = Color3.fromRGB(240, 247, 255),
+    Muted = Color3.fromRGB(135, 157, 190),
+    Danger = Color3.fromRGB(255, 91, 91),
+    Warning = Color3.fromRGB(255, 190, 75),
+    Success = Color3.fromRGB(157, 255, 74),
+    DefaultWalkSpeed = 16,
+    DefaultJumpPower = 50,
+    DefaultFOV = 70,
+    MinScale = 0.72,
+    MaxScale = 1.12,
+    SoundVolume = 0.30,
+    Sounds = {
+        -- Put your own permitted Roblox audio asset IDs here.
+        Click = "rbxassetid://6026984224",
+        Hover = "rbxassetid://6026984224",
+        Toggle = "rbxassetid://6026984224",
+        Open = "rbxassetid://6026984224",
+        Close = "rbxassetid://6026984224",
+        Alert = "rbxassetid://6026984224",
+    },
+}
+
+local COLORS = {
+    green = Color3.fromRGB(64, 226, 255),
+    cyan = Color3.fromRGB(110, 150, 255),
+    violet = Color3.fromRGB(190, 112, 255),
+    orange = Color3.fromRGB(255, 164, 92),
+    rose = Color3.fromRGB(255, 100, 168),
+    white = Color3.fromRGB(240, 247, 255),
+}
+
+--// STATE ------------------------------------------------------------------
+
+local State = {
+    Visible = true,
+    CurrentPage = "Overview",
+    AccentName = "green",
+    WalkSpeedEnabled = false,
+    JumpEnabled = false,
+    FullbrightEnabled = false,
+    NightEnabled = false,
+    FOVEnabled = false,
+    FOVValue = CONFIG.DefaultFOV,
+    WalkSpeedValue = 24,
+    JumpValue = 65,
+    UIScale = 1,
+    ReducedMotion = false,
+    SoundsEnabled = true,
+    HoverSoundsEnabled = true,
+    MobileDockEnabled = true,
+    NotificationsEnabled = true,
+    Connections = {},
+    OriginalLighting = {},
+    CharacterConnections = {},
+}
+
+local function track(connection, bucket)
+    table.insert(bucket or State.Connections, connection)
+    return connection
+end
+
+local function disconnectAll(list)
+    for _, connection in ipairs(list) do
+        if connection and connection.Connected then
+            connection:Disconnect()
+        end
+    end
+    table.clear(list)
+end
+
+--// SMALL UTILITIES --------------------------------------------------------
+
+local function create(className, properties, parent)
+    local object = Instance.new(className)
+    for property, value in pairs(properties or {}) do
+        object[property] = value
+    end
+    if parent then
+        object.Parent = parent
+    end
+    return object
+end
+
+local function corner(parent, radius)
+    return create("UICorner", {
+        CornerRadius = UDim.new(0, radius or 8),
+    }, parent)
+end
+
+local function stroke(parent, color, transparency, thickness)
+    return create("UIStroke", {
+        Color = color or CONFIG.Stroke,
+        Transparency = transparency or 0,
+        Thickness = thickness or 1,
+    }, parent)
+end
+
+local function padding(parent, left, right, top, bottom)
+    return create("UIPadding", {
+        PaddingLeft = UDim.new(0, left or 0),
+        PaddingRight = UDim.new(0, right or 0),
+        PaddingTop = UDim.new(0, top or 0),
+        PaddingBottom = UDim.new(0, bottom or 0),
+    }, parent)
+end
+
+local function tween(object, duration, properties, style, direction)
+    if State.ReducedMotion then
+        for property, value in pairs(properties) do
+            object[property] = value
+        end
+        return nil
+    end
+
+    local info = TweenInfo.new(
+        duration or 0.2,
+        style or Enum.EasingStyle.Quart,
+        direction or Enum.EasingDirection.Out
+    )
+    local animation = TweenService:Create(object, info, properties)
+    animation:Play()
+    return animation
+end
+
+local function round(value, decimals)
+    local power = 10 ^ (decimals or 0)
+    return math.floor(value * power + 0.5) / power
+end
+
+local function getAccent()
+    return COLORS[State.AccentName] or CONFIG.Accent
+end
+
+local function getCharacter()
+    return LocalPlayer.Character
+end
+
+local function getHumanoid()
+    local character = getCharacter()
+    return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local character = getCharacter()
+    return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function safeNotify(title, message, duration)
+    if not State.NotificationsEnabled then
+        return
+    end
+
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = title,
+            Text = message,
+            Duration = duration or 3,
+        })
+    end)
+end
+
+--// SOUND ENGINE -----------------------------------------------------------
+
+local SoundEngine = {
+    LastPlayed = {},
+    MinimumInterval = 0.05,
+}
+
+function SoundEngine.play(kind)
+    if not State.SoundsEnabled then return end
+    if kind == "hover" and not State.HoverSoundsEnabled then return end
+
+    local now = os.clock()
+    if now - (SoundEngine.LastPlayed[kind] or 0) < SoundEngine.MinimumInterval then
+        return
+    end
+    SoundEngine.LastPlayed[kind] = now
+
+    local ids = {
+        click = CONFIG.Sounds.Click,
+        hover = CONFIG.Sounds.Hover,
+        toggle = CONFIG.Sounds.Toggle,
+        open = CONFIG.Sounds.Open,
+        close = CONFIG.Sounds.Close,
+        alert = CONFIG.Sounds.Alert,
+    }
+    local id = ids[kind]
+    if not id or id == "" then return end
+
+    local speeds = {
+        click = 1.08, hover = 1.35, toggle = 0.94,
+        open = 0.82, close = 0.76, alert = 0.72,
+    }
+
+    local sound = create("Sound", {
+        Name = "Orbital_UI_" .. tostring(kind),
+        SoundId = id,
+        Volume = CONFIG.SoundVolume,
+        PlaybackSpeed = speeds[kind] or 1,
+    }, SoundService)
+
+    sound:Play()
+    game:GetService("Debris"):AddItem(sound, 5)
+end
+
+--// ROOT GUI ---------------------------------------------------------------
+
+local oldGui = PlayerGui:FindFirstChild("OrbitalControlSystem")
+if oldGui then
+    oldGui:Destroy()
+end
+
+local ScreenGui = create("ScreenGui", {
+    Name = "OrbitalControlSystem",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 80,
+}, PlayerGui)
+
+local Scale = create("UIScale", {
+    Scale = State.UIScale,
+}, ScreenGui)
+
+local Backdrop = create("Frame", {
+    Name = "Backdrop",
+    BackgroundColor3 = Color3.new(0, 0, 0),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1),
+    Visible = false,
+}, ScreenGui)
+
+local Window = create("Frame", {
+    Name = "Window",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(980, 640),
+    BackgroundColor3 = CONFIG.Background,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+}, ScreenGui)
+corner(Window, 18)
+stroke(Window, CONFIG.Stroke, 0.04, 1.2)
+create("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 16, 34)),
+        ColorSequenceKeypoint.new(0.52, Color3.fromRGB(7, 10, 22)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 12, 34)),
+    }),
+    Rotation = 28,
+}, Window)
+
+local WindowConstraint = create("UISizeConstraint", {
+    MinSize = Vector2.new(330, 420),
+    MaxSize = Vector2.new(1180, 820),
+}, Window)
+
+
+-- Floating mobile restore capsule. Its 28px corner radius makes both ends
+-- semicircular; it only appears on narrow/mobile viewports while minimized.
+local MobileDock = create("TextButton", {
+    Name = "OrbitalMobileCapsule",
+    AutoButtonColor = false,
+    AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0, 12),
+    Size = UDim2.fromOffset(224, 56),
+    BackgroundColor3 = CONFIG.SurfaceRaised,
+    BorderSizePixel = 0,
+    Text = "",
+    Visible = false,
+    ZIndex = 40,
+}, ScreenGui)
+corner(MobileDock, 28)
+stroke(MobileDock, getAccent(), 0.08, 1.5)
+create("UIGradient", {
+    Color = ColorSequence.new(
+        Color3.fromRGB(24, 39, 69),
+        Color3.fromRGB(12, 17, 35)
+    ),
+    Rotation = 0,
+}, MobileDock)
+
+local DockLogo = create("Frame", {
+    BackgroundColor3 = getAccent(),
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(10, 10),
+    Size = UDim2.fromOffset(36, 36),
+    ZIndex = 41,
+}, MobileDock)
+corner(DockLogo, 18)
+
+local DockRing = create("Frame", {
+    BackgroundTransparency = 1,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(22, 22),
+    ZIndex = 42,
+}, DockLogo)
+corner(DockRing, 20)
+stroke(DockRing, CONFIG.Background, 0, 2)
+
+local DockCore = create("Frame", {
+    BackgroundColor3 = CONFIG.Background,
+    BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(7, 7),
+    ZIndex = 43,
+}, DockLogo)
+corner(DockCore, 4)
+
+create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(57, 9),
+    Size = UDim2.fromOffset(108, 18),
+    Font = Enum.Font.GothamBold,
+    Text = "ORBITAL",
+    TextColor3 = CONFIG.Text,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 41,
+}, MobileDock)
+
+create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(57, 28),
+    Size = UDim2.fromOffset(108, 12),
+    Font = Enum.Font.GothamMedium,
+    Text = "TAP TO OPEN CONTROL",
+    TextColor3 = CONFIG.Muted,
+    TextSize = 7,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 41,
+}, MobileDock)
+
+create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(1, -47, 0, 10),
+    Size = UDim2.fromOffset(34, 36),
+    Font = Enum.Font.GothamBold,
+    Text = "↗",
+    TextColor3 = getAccent(),
+    TextSize = 21,
+    ZIndex = 41,
+}, MobileDock)
+
+--// TOP BAR ----------------------------------------------------------------
+
+local TopBar = create("Frame", {
+    Name = "TopBar",
+    BackgroundColor3 = CONFIG.Surface,
+    BorderSizePixel = 0,
+    Size = UDim2.new(1, 0, 0, 72),
+}, Window)
+
+local AccentLine = create("Frame", {
+    Name = "AccentLine",
+    BackgroundColor3 = getAccent(),
+    BorderSizePixel = 0,
+    Position = UDim2.new(0, 0, 1, -2),
+    Size = UDim2.new(1, 0, 0, 2),
+}, TopBar)
+
+local BrandMark = create("Frame", {
+    BackgroundColor3 = getAccent(),
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(22, 21),
+    Size = UDim2.fromOffset(36, 36),
+}, TopBar)
+corner(BrandMark, 11)
+create("UIGradient", {
+    Color = ColorSequence.new(getAccent(), Color3.fromRGB(152, 102, 255)),
+    Rotation = 45,
+}, BrandMark)
+
+local BrandGlyph = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Size = UDim2.fromScale(1, 1),
+    Font = Enum.Font.GothamBlack,
+    Text = "O",
+    TextColor3 = CONFIG.Background,
+    TextSize = 18,
+}, BrandMark)
+
+local BrandTitle = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(65, 14),
+    Size = UDim2.fromOffset(190, 21),
+    Font = Enum.Font.GothamBold,
+    Text = CONFIG.Name,
+    TextColor3 = CONFIG.Text,
+    TextSize = 15,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, TopBar)
+
+local BrandSubtitle = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(66, 37),
+    Size = UDim2.fromOffset(210, 15),
+    Font = Enum.Font.GothamMedium,
+    Text = CONFIG.Subtitle .. "  /  " .. CONFIG.Version,
+    TextColor3 = CONFIG.Muted,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, TopBar)
+
+local StatusDot = create("Frame", {
+    BackgroundColor3 = getAccent(),
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -144, 0, 31),
+    Size = UDim2.fromOffset(7, 7),
+}, TopBar)
+corner(StatusDot, 20)
+
+local StatusText = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(1, -131, 0, 25),
+    Size = UDim2.fromOffset(75, 18),
+    Font = Enum.Font.GothamMedium,
+    Text = "ONLINE  •  READY",
+    TextColor3 = CONFIG.Muted,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, TopBar)
+
+local MinimizeButton = create("TextButton", {
+    Name = "Minimize",
+    AutoButtonColor = false,
+    BackgroundColor3 = CONFIG.SurfaceRaised,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -42, 0, 23),
+    Size = UDim2.fromOffset(24, 24),
+    Font = Enum.Font.GothamBold,
+    Text = "—",
+    TextColor3 = CONFIG.Muted,
+    TextSize = 12,
+}, TopBar)
+corner(MinimizeButton, 6)
+
+--// MAIN LAYOUT ------------------------------------------------------------
+
+local Main = create("Frame", {
+    Name = "Main",
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(0, 72),
+    Size = UDim2.new(1, 0, 1, -72),
+}, Window)
+
+local Sidebar = create("Frame", {
+    Name = "Sidebar",
+    BackgroundColor3 = CONFIG.Surface,
+    BorderSizePixel = 0,
+    Size = UDim2.new(0, 212, 1, 0),
+}, Main)
+
+local SidebarPadding = padding(Sidebar, 12, 12, 18, 12)
+
+local NavHeader = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 0, 18),
+    Font = Enum.Font.GothamBold,
+    Text = "CONTROL DECK",
+    TextColor3 = CONFIG.Muted,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, Sidebar)
+
+local NavList = create("Frame", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(0, 29),
+    Size = UDim2.new(1, 0, 1, -100),
+}, Sidebar)
+
+local NavLayout = create("UIListLayout", {
+    Padding = UDim.new(0, 8),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+}, NavList)
+
+local SidebarFooter = create("Frame", {
+    BackgroundColor3 = CONFIG.SurfaceRaised,
+    BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0, 1),
+    Position = UDim2.new(0, 0, 1, 0),
+    Size = UDim2.new(1, 0, 0, 48),
+}, Sidebar)
+corner(SidebarFooter, 11)
+create("UIGradient", {
+    Color = ColorSequence.new(CONFIG.SurfaceRaised, CONFIG.Surface),
+    Rotation = 0,
+}, SidebarFooter)
+
+local FooterLabel = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(10, 7),
+    Size = UDim2.new(1, -20, 0, 14),
+    Font = Enum.Font.GothamBold,
+    Text = "ORBITAL SESSION",
+    TextColor3 = CONFIG.Text,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, SidebarFooter)
+
+local FooterSub = create("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(10, 23),
+    Size = UDim2.new(1, -20, 0, 13),
+    Font = Enum.Font.Gotham,
+    Text = "Client interface active",
+    TextColor3 = CONFIG.Muted,
+    TextSize = 8,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, SidebarFooter)
+
+local Content = create("Frame", {
+    Name = "Content",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 212, 0, 0),
+    Size = UDim2.new(1, -212, 1, 0),
+    ClipsDescendants = true,
+}, Main)
+
+local PageHost = create("Frame", {
+    Name = "PageHost",
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(0, 0),
+    Size = UDim2.fromScale(1, 1),
+}, Content)
+
+--// UI BUILDING BLOCKS -----------------------------------------------------
+
+local Pages = {}
+local NavigationButtons = {}
+local ToastContainer
+
+local function makeLabel(parent, text, size, color, font)
+    return create("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = size or UDim2.new(1, 0, 0, 20),
+        Font = font or Enum.Font.Gotham,
+        Text = text,
+        TextColor3 = color or CONFIG.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+    }, parent)
+end
+
+local function makePage(name, title, description)
+    local page = create("ScrollingFrame", {
+        Name = name,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Size = UDim2.fromScale(1, 1),
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = getAccent(),
+        Visible = false,
+    }, PageHost)
+
+    padding(page, 30, 30, 26, 28)
+
+    local layout = create("UIListLayout", {
+        Padding = UDim.new(0, 13),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, page)
+
+    local heading = makeLabel(page, title, UDim2.new(1, 0, 0, 28), CONFIG.Text, Enum.Font.GothamBold)
+    heading.TextSize = 21
+    heading.LayoutOrder = 1
+
+    local sub = makeLabel(page, description, UDim2.new(1, 0, 0, 22), CONFIG.Muted)
+    sub.TextSize = 11
+    sub.LayoutOrder = 2
+
+    Pages[name] = page
+    return page
+end
+
+local function section(parent, title, subtitle)
+    local holder = create("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 25),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+
+    local titleLabel = makeLabel(holder, title:upper(), UDim2.new(1, 0, 0, 16), getAccent(), Enum.Font.GothamBold)
+    titleLabel.TextSize = 9
+
+    if subtitle then
+        local sub = makeLabel(holder, subtitle, UDim2.new(1, 0, 0, 18), CONFIG.Muted)
+        sub.Position = UDim2.fromOffset(0, 17)
+        sub.TextSize = 9
+        holder.Size = UDim2.new(1, 0, 0, 38)
+    end
+
+    return holder
+end
+
+local function card(parent, height)
+    local frame = create("Frame", {
+        BackgroundColor3 = CONFIG.Surface,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, height or 64),
+    }, parent)
+    corner(frame, 12)
+    stroke(frame, CONFIG.Stroke, 0.18, 1)
+    create("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, CONFIG.SurfaceRaised),
+            ColorSequenceKeypoint.new(1, CONFIG.Surface),
+        }),
+        Rotation = 90,
+    }, frame)
+    return frame
+end
+
+local function makeButton(parent, text, callback, width)
+    local button = create("TextButton", {
+        AutoButtonColor = false,
+        BackgroundColor3 = CONFIG.SurfaceRaised,
+        BorderSizePixel = 0,
+        Size = width or UDim2.fromOffset(104, 32),
+        Font = Enum.Font.GothamBold,
+        Text = text,
+        TextColor3 = CONFIG.Text,
+        TextSize = 10,
+    }, parent)
+    corner(button, 7)
+    stroke(button, CONFIG.Stroke, 0.25, 1)
+
+    button.MouseEnter:Connect(function()
+        tween(button, 0.12, {BackgroundColor3 = CONFIG.Stroke})
+        SoundEngine.play("hover")
+    end)
+    button.MouseLeave:Connect(function()
+        tween(button, 0.12, {BackgroundColor3 = CONFIG.SurfaceRaised})
+    end)
+    button.Activated:Connect(function()
+        SoundEngine.play("click")
+        if callback then callback() end
+    end)
+    return button
+end
+
+local function makeToggle(parent, title, description, initial, callback)
+    local row = card(parent, 66)
+
+    local titleLabel = makeLabel(row, title, UDim2.new(1, -100, 0, 18), CONFIG.Text, Enum.Font.GothamSemibold)
+    titleLabel.Position = UDim2.fromOffset(13, 11)
+    titleLabel.TextSize = 11
+
+    local desc = makeLabel(row, description or "", UDim2.new(1, -100, 0, 16), CONFIG.Muted)
+    desc.Position = UDim2.fromOffset(13, 33)
+    desc.TextSize = 9
+
+    local trackFrame = create("TextButton", {
+        AutoButtonColor = false,
+        BackgroundColor3 = initial and getAccent() or CONFIG.Stroke,
+        BorderSizePixel = 0,
+        Position = UDim2.new(1, -57, 0.5, -11),
+        Size = UDim2.fromOffset(43, 22),
+        Text = "",
+    }, row)
+    corner(trackFrame, 20)
+
+    local knob = create("Frame", {
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BorderSizePixel = 0,
+        Position = initial and UDim2.new(1, -19, 0, 3) or UDim2.fromOffset(3, 3),
+        Size = UDim2.fromOffset(16, 16),
+    }, trackFrame)
+    corner(knob, 20)
+
+    local value = initial == true
+
+    local function setValue(nextValue, skipCallback)
+        value = nextValue == true
+        tween(trackFrame, 0.16, {
+            BackgroundColor3 = value and getAccent() or CONFIG.Stroke,
+        })
+        tween(knob, 0.16, {
+            Position = value and UDim2.new(1, -19, 0, 3) or UDim2.fromOffset(3, 3),
+        })
+        if callback and not skipCallback then
+            callback(value)
+        end
+    end
+
+    trackFrame.MouseEnter:Connect(function()
+        SoundEngine.play("hover")
+    end)
+    trackFrame.Activated:Connect(function()
+        SoundEngine.play("toggle")
+        setValue(not value)
+    end)
+
+    return {
+        Frame = row,
+        Set = setValue,
+        Get = function() return value end,
+    }
+end
+
+local function makeSlider(parent, title, description, minimum, maximum, initial, suffix, callback)
+    local row = card(parent, 86)
+
+    local titleLabel = makeLabel(row, title, UDim2.new(1, -80, 0, 18), CONFIG.Text, Enum.Font.GothamSemibold)
+    titleLabel.Position = UDim2.fromOffset(13, 9)
+    titleLabel.TextSize = 11
+
+    local valueLabel = makeLabel(row, tostring(initial) .. (suffix or ""), UDim2.fromOffset(65, 18), getAccent(), Enum.Font.GothamBold)
+    valueLabel.Position = UDim2.new(1, -78, 0, 9)
+    valueLabel.TextSize = 10
+    valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+    local desc = makeLabel(row, description or "", UDim2.new(1, -26, 0, 14), CONFIG.Muted)
+    desc.Position = UDim2.fromOffset(13, 29)
+    desc.TextSize = 9
+
+    local bar = create("Frame", {
+        BackgroundColor3 = CONFIG.Stroke,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(13, 61),
+        Size = UDim2.new(1, -26, 0, 5),
+    }, row)
+    corner(bar, 10)
+
+    local fill = create("Frame", {
+        BackgroundColor3 = getAccent(),
+        BorderSizePixel = 0,
+        Size = UDim2.new((initial - minimum) / (maximum - minimum), 0, 1, 0),
+    }, bar)
+    corner(fill, 10)
+
+    local thumb = create("Frame", {
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new((initial - minimum) / (maximum - minimum), 0, 0.5, 0),
+        Size = UDim2.fromOffset(13, 13),
+    }, bar)
+    corner(thumb, 20)
+
+    local hit = create("TextButton", {
+        AutoButtonColor = false,
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, -10),
+        Size = UDim2.new(1, 0, 0, 25),
+        Text = "",
+    }, bar)
+
+    local current = initial
+    local dragging = false
+
+    local function setValue(value, skipCallback)
+        current = math.clamp(round(value, 0), minimum, maximum)
+        local alpha = (current - minimum) / (maximum - minimum)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        thumb.Position = UDim2.new(alpha, 0, 0.5, 0)
+        valueLabel.Text = tostring(current) .. (suffix or "")
+        if callback and not skipCallback then
+            callback(current)
+        end
+    end
+
+    local function updateFromInput(input)
+        local width = math.max(bar.AbsoluteSize.X, 1)
+        local alpha = math.clamp((input.Position.X - bar.AbsolutePosition.X) / width, 0, 1)
+        setValue(minimum + (maximum - minimum) * alpha)
+    end
+
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromInput(input)
+        end
+    end)
+
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromInput(input)
+        end
+    end))
+
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+
+    return {
+        Frame = row,
+        Set = setValue,
+        Get = function() return current end,
+    }
+end
+
+local function makeInfoCard(parent, title, value, hint)
+    local box = card(parent, 82)
+
+    local titleLabel = makeLabel(box, title:upper(), UDim2.new(1, -20, 0, 14), CONFIG.Muted, Enum.Font.GothamBold)
+    titleLabel.Position = UDim2.fromOffset(12, 10)
+    titleLabel.TextSize = 8
+
+    local valueLabel = makeLabel(box, value, UDim2.new(1, -20, 0, 27), CONFIG.Text, Enum.Font.GothamBold)
+    valueLabel.Position = UDim2.fromOffset(12, 27)
+    valueLabel.TextSize = 18
+
+    local hintLabel = makeLabel(box, hint or "", UDim2.new(1, -20, 0, 14), CONFIG.Muted)
+    hintLabel.Position = UDim2.fromOffset(12, 58)
+    hintLabel.TextSize = 8
+
+    return {
+        Frame = box,
+        SetValue = function(nextValue) valueLabel.Text = tostring(nextValue) end,
+        SetHint = function(nextHint) hintLabel.Text = tostring(nextHint) end,
+    }
+end
+
+local function makeGrid(parent, columns, cellHeight)
+    local grid = create("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, cellHeight or 82),
+    }, parent)
+
+    create("UIGridLayout", {
+        CellPadding = UDim2.fromOffset(10, 0),
+        CellSize = UDim2.new(1 / columns, -10, 1, 0),
+        FillDirectionMaxCells = columns,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, grid)
+
+    return grid
+end
+
+--// NAVIGATION -------------------------------------------------------------
+
+local NAV_ITEMS = {
+    {Name = "Overview", Icon = "◈"},
+    {Name = "Player", Icon = "⌁"},
+    {Name = "Environment", Icon = "◐"},
+    {Name = "Interface", Icon = "▦"},
+    {Name = "Settings", Icon = "⚙"},
+    {Name = "Advanced", Icon = "✣"},
+}
+
+local function selectPage(name)
+    if not Pages[name] then
+        return
+    end
+
+    State.CurrentPage = name
+
+    for pageName, page in pairs(Pages) do
+        page.Visible = pageName == name
+    end
+
+    for pageName, button in pairs(NavigationButtons) do
+        local selected = pageName == name
+        button.BackgroundColor3 = selected and CONFIG.SurfaceRaised or CONFIG.Surface
+        button.TextColor3 = selected and getAccent() or CONFIG.Muted
+
+        local indicator = button:FindFirstChild("ActiveIndicator")
+        if indicator then
+            indicator.BackgroundTransparency = selected and 0 or 1
+        end
+    end
+end
+
+for index, item in ipairs(NAV_ITEMS) do
+    local button = create("TextButton", {
+        Name = item.Name .. "Navigation",
+        AutoButtonColor = false,
+        BackgroundColor3 = CONFIG.Surface,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 44),
+        LayoutOrder = index,
+        Font = Enum.Font.GothamSemibold,
+        Text = "   " .. item.Icon .. "     " .. item.Name,
+        TextColor3 = CONFIG.Muted,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, NavList)
+    corner(button, 7)
+
+    local indicator = create("Frame", {
+        Name = "ActiveIndicator",
+        BackgroundColor3 = getAccent(),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(0, 8),
+        Size = UDim2.fromOffset(3, 23),
+    }, button)
+    corner(indicator, 4)
+
+    button.MouseEnter:Connect(function()
+        SoundEngine.play("hover")
+    end)
+    button.Activated:Connect(function()
+        SoundEngine.play("click")
+        selectPage(item.Name)
+    end)
+
+    NavigationButtons[item.Name] = button
+end
+
+--// PAGE: OVERVIEW ---------------------------------------------------------
+
+local Overview = makePage(
+    "Overview",
+    "Command overview",
+    "A quick look at your local session and active controls."
+)
+
+local OverviewStats = makeGrid(Overview, 3, 82)
+OverviewStats.LayoutOrder = 3
+
+local PlayerStat = makeInfoCard(OverviewStats, "PLAYER", LocalPlayer.DisplayName, "Current local profile")
+local StateStat = makeInfoCard(OverviewStats, "CHARACTER", "WAITING", "Character state")
+local FPSStat = makeInfoCard(OverviewStats, "FRAME RATE", "-- FPS", "Client render estimate")
+
+section(Overview, "Quick actions", "Frequently used controls, available from one place.").LayoutOrder = 4
+
+local QuickActions = create("Frame", {
+    BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 0, 42),
+    LayoutOrder = 5,
+}, Overview)
+
+local QuickLayout = create("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 8),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+}, QuickActions)
+
+local quickPlayer = makeButton(QuickActions, "PLAYER", function()
+    selectPage("Player")
+end, UDim2.new(0.33, -6, 0, 34))
+
+local quickEnvironment = makeButton(QuickActions, "ENVIRONMENT", function()
+    selectPage("Environment")
+end, UDim2.new(0.34, -6, 0, 34))
+
+local quickSettings = makeButton(QuickActions, "SETTINGS", function()
+    selectPage("Settings")
+end, UDim2.new(0.33, -6, 0, 34))
+
+section(Overview, "Session status", "Runtime information for this client.").LayoutOrder = 6
+
+local SessionCard = card(Overview, 75)
+SessionCard.LayoutOrder = 7
+
+local SessionText = makeLabel(SessionCard, "●  ORBITAL CLIENT INITIALIZED", UDim2.new(1, -24, 0, 18), getAccent(), Enum.Font.GothamBold)
+SessionText.Position = UDim2.fromOffset(12, 11)
+SessionText.TextSize = 9
+
+local SessionHint = makeLabel(SessionCard, "Controls are local to this player and this running session.", UDim2.new(1, -24, 0, 30), CONFIG.Muted)
+SessionHint.Position = UDim2.fromOffset(12, 34)
+SessionHint.TextSize = 9
+SessionHint.TextWrapped = true
+
+--// PAGE: PLAYER -----------------------------------------------------------
+
+local PlayerPage = makePage(
+    "Player",
+    "Player controls",
+    "Adjust supported local character properties."
+)
+
+section(PlayerPage, "Movement", "These values may be reset by the experience's server.").LayoutOrder = 3
+
+local WalkSlider = makeSlider(
+    PlayerPage,
+    "Walk speed",
+    "Movement speed applied to your current character.",
+    8, 40, State.WalkSpeedValue, " studs/s",
+    function(value)
+        State.WalkSpeedValue = value
+        if State.WalkSpeedEnabled then
+            local humanoid = getHumanoid()
+            if humanoid then humanoid.WalkSpeed = value end
+        end
+    end
+)
+WalkSlider.Frame.LayoutOrder = 4
+
+local WalkToggle = makeToggle(
+    PlayerPage,
+    "Custom walk speed",
+    "Apply the selected movement speed.",
+    false,
+    function(enabled)
+        State.WalkSpeedEnabled = enabled
+        local humanoid = getHumanoid()
+        if humanoid then
+            humanoid.WalkSpeed = enabled and State.WalkSpeedValue or CONFIG.DefaultWalkSpeed
+        end
+    end
+)
+WalkToggle.Frame.LayoutOrder = 5
+
+local JumpSlider = makeSlider(
+    PlayerPage,
+    "Jump power",
+    "Jump strength used when JumpPower is enabled.",
+    25, 100, State.JumpValue, "",
+    function(value)
+        State.JumpValue = value
+        local humanoid = getHumanoid()
+        if humanoid and State.JumpEnabled then
+            humanoid.JumpPower = value
+        end
+    end
+)
+JumpSlider.Frame.LayoutOrder = 6
+
+local JumpToggle = makeToggle(
+    PlayerPage,
+    "Custom jump power",
+    "Apply the selected jump strength.",
+    false,
+    function(enabled)
+        State.JumpEnabled = enabled
+        local humanoid = getHumanoid()
+        if humanoid then
+            humanoid.UseJumpPower = true
+            humanoid.JumpPower = enabled and State.JumpValue or CONFIG.DefaultJumpPower
+        end
+    end
+)
+JumpToggle.Frame.LayoutOrder = 7
+
+section(PlayerPage, "Camera", "Local camera presentation.").LayoutOrder = 8
+
+local FOVSlider = makeSlider(
+    PlayerPage,
+    "Field of view",
+    "Adjust the camera's horizontal field of view.",
+    50, 110, State.FOVValue, "°",
+    function(value)
+        State.FOVValue = value
+        local camera = workspace.CurrentCamera
+        if camera and State.FOVEnabled then
+            camera.FieldOfView = value
+        end
+    end
+)
+FOVSlider.Frame.LayoutOrder = 9
+
+local FOVToggle = makeToggle(
+    PlayerPage,
+    "Custom field of view",
+    "Use the selected camera field of view.",
+    false,
+    function(enabled)
+        State.FOVEnabled = enabled
+        local camera = workspace.CurrentCamera
+        if camera then
+            camera.FieldOfView = enabled and State.FOVValue or CONFIG.DefaultFOV
+        end
+    end
+)
+FOVToggle.Frame.LayoutOrder = 10
+
+--// PAGE: ENVIRONMENT ------------------------------------------------------
+
+local EnvironmentPage = makePage(
+    "Environment",
+    "Environment controls",
+    "Visual adjustments applied to your local client."
+)
+
+section(EnvironmentPage, "Lighting", "Client-side lighting presentation.").LayoutOrder = 3
+
+local function captureLighting()
+    State.OriginalLighting = {
+        Brightness = Lighting.Brightness,
+        ClockTime = Lighting.ClockTime,
+        Ambient = Lighting.Ambient,
+        OutdoorAmbient = Lighting.OutdoorAmbient,
+        GlobalShadows = Lighting.GlobalShadows,
+        ExposureCompensation = Lighting.ExposureCompensation,
+    }
+end
+captureLighting()
+
+local FullbrightToggle = makeToggle(
+    EnvironmentPage,
+    "Bright environment",
+    "Raise local brightness and reduce dark areas.",
+    false,
+    function(enabled)
+        State.FullbrightEnabled = enabled
+        if enabled then
+            Lighting.Brightness = 3
+            Lighting.Ambient = Color3.fromRGB(190, 190, 190)
+            Lighting.OutdoorAmbient = Color3.fromRGB(190, 190, 190)
+            Lighting.GlobalShadows = false
+        else
+            local original = State.OriginalLighting
+            Lighting.Brightness = original.Brightness
+            Lighting.Ambient = original.Ambient
+            Lighting.OutdoorAmbient = original.OutdoorAmbient
+            Lighting.GlobalShadows = original.GlobalShadows
+        end
+    end
+)
+FullbrightToggle.Frame.LayoutOrder = 4
+
+local NightToggle = makeToggle(
+    EnvironmentPage,
+    "Night presentation",
+    "Set local clock time to a night scene.",
+    false,
+    function(enabled)
+        State.NightEnabled = enabled
+        if enabled then
+            Lighting.ClockTime = 0
+        else
+            Lighting.ClockTime = State.OriginalLighting.ClockTime
+        end
+    end
+)
+NightToggle.Frame.LayoutOrder = 5
+
+local ResetLightingButton = makeButton(EnvironmentPage, "RESTORE LIGHTING", function()
+    local original = State.OriginalLighting
+    if original.Brightness then
+        Lighting.Brightness = original.Brightness
+        Lighting.ClockTime = original.ClockTime
+        Lighting.Ambient = original.Ambient
+        Lighting.OutdoorAmbient = original.OutdoorAmbient
+        Lighting.GlobalShadows = original.GlobalShadows
+        Lighting.ExposureCompensation = original.ExposureCompensation
+    end
+    State.FullbrightEnabled = false
+    State.NightEnabled = false
+    FullbrightToggle.Set(false, true)
+    NightToggle.Set(false, true)
+    safeNotify("ORBITAL", "Original lighting restored.")
+end, UDim2.new(1, 0, 0, 34))
+ResetLightingButton.LayoutOrder = 6
+
+section(EnvironmentPage, "Display", "Effects are limited to the interface itself.").LayoutOrder = 7
+
+local MotionToggle = makeToggle(
+    EnvironmentPage,
+    "Reduced motion",
+    "Disable most interface tween animations.",
+    false,
+    function(enabled)
+        State.ReducedMotion = enabled
+    end
+)
+MotionToggle.Frame.LayoutOrder = 8
+
+--// PAGE: INTERFACE --------------------------------------------------------
+
+local InterfacePage = makePage(
+    "Interface",
+    "Interface appearance",
+    "Tune the visual identity and window behavior."
+)
+
+section(InterfacePage, "Accent palette", "Choose a highlight color for the interface.").LayoutOrder = 3
+
+local AccentGrid = create("Frame", {
+    BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 0, 40),
+    LayoutOrder = 4,
+}, InterfacePage)
+
+create("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 9),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+}, AccentGrid)
+
+local function applyAccent(name)
+    State.AccentName = name
+    local color = getAccent()
+
+    AccentLine.BackgroundColor3 = color
+    BrandMark.BackgroundColor3 = color
+    DockLogo.BackgroundColor3 = color
+    LogoTile.BackgroundColor3 = color
+    StatusDot.BackgroundColor3 = color
+    SessionText.TextColor3 = color
+    for _, button in pairs(NavigationButtons) do
+        local indicator = button:FindFirstChild("ActiveIndicator")
+        if indicator then indicator.BackgroundColor3 = color end
+    end
+
+    for _, page in pairs(Pages) do
+        page.ScrollBarImageColor3 = color
+    end
+
+    selectPage(State.CurrentPage)
+    safeNotify("ORBITAL", "Accent updated.")
+end
+
+for name, color in pairs(COLORS) do
+    local swatch = create("TextButton", {
+        Name = name,
+        AutoButtonColor = false,
+        BackgroundColor3 = color,
+        BorderSizePixel = 0,
+        Size = UDim2.fromOffset(30, 30),
+        Text = "",
+        LayoutOrder = table.find({"green", "cyan", "violet", "orange", "rose", "white"}, name) or 99,
+    }, AccentGrid)
+    corner(swatch, 8)
+    stroke(swatch, Color3.new(1, 1, 1), 0.72, 1)
+
+    swatch.MouseEnter:Connect(function()
+        SoundEngine.play("hover")
+    end)
+    swatch.Activated:Connect(function()
+        SoundEngine.play("toggle")
+        applyAccent(name)
+    end)
+end
+
+section(InterfacePage, "Scale", "Resize the complete interface without changing its layout.").LayoutOrder = 5
+
+local ScaleSlider = makeSlider(
+    InterfacePage,
+    "Interface scale",
+    "Adjust size for different screen dimensions.",
+    72, 112, 100, "%",
+    function(value)
+        State.UIScale = value / 100
+        Scale.Scale = State.UIScale
+    end
+)
+ScaleSlider.Frame.LayoutOrder = 6
+
+local NotificationToggle = makeToggle(
+    InterfacePage,
+    "Notifications",
+    "Show short status messages from this interface.",
+    true,
+    function(enabled)
+        State.NotificationsEnabled = enabled
+    end
+)
+NotificationToggle.Frame.LayoutOrder = 7
+
+local SoundToggle = makeToggle(
+    InterfacePage,
+    "Interface sounds",
+    "Enable the UI sound hook (silent by default).",
+    true,
+    function(enabled)
+        State.SoundsEnabled = enabled
+    end
+)
+SoundToggle.Frame.LayoutOrder = 8
+
+--// PAGE: SETTINGS ---------------------------------------------------------
+
+local SettingsPage = makePage(
+    "Settings",
+    "System settings",
+    "Session controls, shortcuts and safe reset options."
+)
+
+section(SettingsPage, "Keyboard shortcuts", "Shortcuts are active while this LocalScript is running.").LayoutOrder = 3
+
+local ShortcutCard = card(SettingsPage, 76)
+ShortcutCard.LayoutOrder = 4
+
+local ShortcutMain = makeLabel(ShortcutCard, "RIGHT SHIFT", UDim2.new(0.45, 0, 0, 18), getAccent(), Enum.Font.GothamBold)
+ShortcutMain.Position = UDim2.fromOffset(13, 12)
+ShortcutMain.TextSize = 11
+
+local ShortcutDesc = makeLabel(ShortcutCard, "Toggle the ORBITAL window", UDim2.new(0.5, 0, 0, 18), CONFIG.Muted)
+ShortcutDesc.Position = UDim2.new(0.45, 0, 0, 12)
+ShortcutDesc.TextSize = 9
+
+local ShortcutEscape = makeLabel(ShortcutCard, "ESC", UDim2.new(0.45, 0, 0, 18), getAccent(), Enum.Font.GothamBold)
+ShortcutEscape.Position = UDim2.fromOffset(13, 40)
+ShortcutEscape.TextSize = 11
+
+local ShortcutEscapeDesc = makeLabel(ShortcutCard, "Close the current window", UDim2.new(0.5, 0, 0, 18), CONFIG.Muted)
+ShortcutEscapeDesc.Position = UDim2.new(0.45, 0, 0, 40)
+ShortcutEscapeDesc.TextSize = 9
+
+section(SettingsPage, "Session actions", "Restore defaults for this local session.").LayoutOrder = 5
+
+local ResetPlayerButton = makeButton(SettingsPage, "RESET PLAYER VALUES", function()
+    State.WalkSpeedEnabled = false
+    State.JumpEnabled = false
+    State.FOVEnabled = false
+
+    WalkToggle.Set(false, true)
+    JumpToggle.Set(false, true)
+    FOVToggle.Set(false, true)
+
+    WalkSlider.Set(24, true)
+    JumpSlider.Set(65, true)
+    FOVSlider.Set(70, true)
+
+    local humanoid = getHumanoid()
+    if humanoid then
+        humanoid.WalkSpeed = CONFIG.DefaultWalkSpeed
+        humanoid.UseJumpPower = true
+        humanoid.JumpPower = CONFIG.DefaultJumpPower
+    end
+
+    local camera = workspace.CurrentCamera
+    if camera then camera.FieldOfView = CONFIG.DefaultFOV end
+
+    safeNotify("ORBITAL", "Player values reset.")
+end, UDim2.new(1, 0, 0, 35))
+ResetPlayerButton.LayoutOrder = 6
+
+local RestoreAllButton = makeButton(SettingsPage, "RESTORE ALL LOCAL SETTINGS", function()
+    ResetPlayerButton:Activate()
+
+    local original = State.OriginalLighting
+    Lighting.Brightness = original.Brightness
+    Lighting.ClockTime = original.ClockTime
+    Lighting.Ambient = original.Ambient
+    Lighting.OutdoorAmbient = original.OutdoorAmbient
+    Lighting.GlobalShadows = original.GlobalShadows
+    Lighting.ExposureCompensation = original.ExposureCompensation
+
+    State.FullbrightEnabled = false
+    State.NightEnabled = false
+    FullbrightToggle.Set(false, true)
+    NightToggle.Set(false, true)
+
+    safeNotify("ORBITAL", "Local settings restored.")
+end, UDim2.new(1, 0, 0, 35))
+RestoreAllButton.LayoutOrder = 7
+
+section(SettingsPage, "About", "Build information.").LayoutOrder = 8
+
+local AboutCard = card(SettingsPage, 82)
+AboutCard.LayoutOrder = 9
+
+local AboutTitle = makeLabel(AboutCard, "ORBITAL CONTROL SYSTEM  /  1.0.0", UDim2.new(1, -24, 0, 18), CONFIG.Text, Enum.Font.GothamBold)
+AboutTitle.Position = UDim2.fromOffset(12, 12)
+AboutTitle.TextSize = 10
+
+local AboutDesc = makeLabel(AboutCard, "A standalone Roblox Studio interface. Designed for clarity, responsive layouts and maintainable client code.", UDim2.new(1, -24, 0, 36), CONFIG.Muted)
+AboutDesc.Position = UDim2.fromOffset(12, 34)
+AboutDesc.TextSize = 9
+AboutDesc.TextWrapped = true
+
+--// PAGE: ADVANCED ---------------------------------------------------------
+
+local AdvancedPage = makePage(
+    "Advanced",
+    "Advanced systems",
+    "Audio profiles, mobile capsule, brand controls and responsive behavior."
+)
+
+section(AdvancedPage, "Audio controls", "Set separate feedback behavior for different interactions.").LayoutOrder = 3
+
+local AudioVolume = makeSlider(
+    AdvancedPage,
+    "Master UI volume",
+    "Volume used by every configured interface sound.",
+    0, 100, math.floor(CONFIG.SoundVolume * 100), "%",
+    function(value)
+        CONFIG.SoundVolume = value / 100
+    end
+)
+AudioVolume.Frame.LayoutOrder = 4
+
+local HoverAudio = makeToggle(
+    AdvancedPage,
+    "Hover sound",
+    "Play a subtle sound when pointing at interface controls.",
+    true,
+    function(enabled)
+        State.HoverSoundsEnabled = enabled
+    end
+)
+HoverAudio.Frame.LayoutOrder = 5
+
+local DockOption = makeToggle(
+    AdvancedPage,
+    "Mobile top capsule",
+    "Show the floating semicircle-ended capsule when minimized on phones.",
+    true,
+    function(enabled)
+        State.MobileDockEnabled = enabled
+        local camera = workspace.CurrentCamera
+        local mobile = camera and camera.ViewportSize.X < 700
+        MobileDock.Visible = enabled and mobile and not State.Visible
+    end
+)
+DockOption.Frame.LayoutOrder = 6
+
+section(AdvancedPage, "Brand identity", "The mark is built from native Roblox UI shapes.").LayoutOrder = 7
+
+local LogoCard = card(AdvancedPage, 90)
+LogoCard.LayoutOrder = 8
+
+local LogoTile = create("Frame", {
+    BackgroundColor3 = getAccent(),
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(15, 18),
+    Size = UDim2.fromOffset(52, 52),
+}, LogoCard)
+corner(LogoTile, 15)
+
+local LogoOuter = create("Frame", {
+    BackgroundTransparency = 1,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(34, 34),
+}, LogoTile)
+corner(LogoOuter, 20)
+stroke(LogoOuter, CONFIG.Background, 0, 3)
+
+local LogoCenter = create("Frame", {
+    BackgroundColor3 = CONFIG.Background,
+    BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(10, 10),
+}, LogoTile)
+corner(LogoCenter, 5)
+
+local LogoName = makeLabel(LogoCard, "ORBITAL / SIGNATURE", UDim2.new(1, -90, 0, 20), CONFIG.Text, Enum.Font.GothamBold)
+LogoName.Position = UDim2.fromOffset(82, 20)
+LogoName.TextSize = 12
+
+local LogoCaption = makeLabel(LogoCard, "CUSTOM GEOMETRIC MONOGRAM", UDim2.new(1, -90, 0, 16), CONFIG.Muted)
+LogoCaption.Position = UDim2.fromOffset(82, 43)
+LogoCaption.TextSize = 8
+
+local AudioNote = card(AdvancedPage, 66)
+AudioNote.LayoutOrder = 9
+local AudioNoteText = makeLabel(
+    AudioNote,
+    "To enable sound, enter permitted Roblox audio asset IDs in CONFIG.Sounds near the top of this script. Each action has its own ID.",
+    UDim2.new(1, -24, 0, 46),
+    CONFIG.Muted
+)
+AudioNoteText.Position = UDim2.fromOffset(12, 10)
+AudioNoteText.TextSize = 9
+AudioNoteText.TextWrapped = true
+
+--// RESPONSIVE LAYOUT ------------------------------------------------------
+
+local function updateResponsive()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+
+    local viewport = camera.ViewportSize
+    local isSmall = viewport.X < 700 or viewport.Y < 520
+    local isPhone = viewport.X < 700
+    MobileDock.Visible = State.MobileDockEnabled and isPhone and not State.Visible
+
+    if isSmall then
+        Window.Size = UDim2.new(1, -16, 1, -24)
+        Window.Position = UDim2.fromScale(0.5, 0.5)
+        Sidebar.Size = UDim2.new(0, 126, 1, 0)
+        Content.Position = UDim2.new(0, 126, 0, 0)
+        Content.Size = UDim2.new(1, -126, 1, 0)
+        SidebarPadding.PaddingLeft = UDim.new(0, 7)
+        SidebarPadding.PaddingRight = UDim.new(0, 7)
+        NavHeader.Text = "MENU"
+        for _, button in pairs(NavigationButtons) do
+            button.TextSize = 8
+        end
+    else
+        Window.Size = UDim2.fromOffset(980, 640)
+        Sidebar.Size = UDim2.new(0, 212, 1, 0)
+        Content.Position = UDim2.new(0, 212, 0, 0)
+        Content.Size = UDim2.new(1, -212, 1, 0)
+        SidebarPadding.PaddingLeft = UDim.new(0, 15)
+        SidebarPadding.PaddingRight = UDim.new(0, 15)
+        NavHeader.Text = "CONTROL DECK"
+        for _, button in pairs(NavigationButtons) do
+            button.TextSize = 10
+        end
+    end
+end
+
+--// WINDOW DRAGGING --------------------------------------------------------
+
+local dragging = false
+local dragStart
+local startPosition
+
+TopBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPosition = Window.Position
+    end
+end)
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        Window.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end))
+
+--// SHOW / HIDE ------------------------------------------------------------
+
+local function setVisible(visible)
+    State.Visible = visible
+
+    if visible then
+        MobileDock.Visible = false
+        Window.Visible = true
+        Backdrop.Visible = true
+        Backdrop.BackgroundTransparency = 1
+        Window.Position = UDim2.fromScale(0.5, 0.53)
+        tween(Backdrop, 0.2, {BackgroundTransparency = 0.55})
+        tween(Window, 0.22, {Position = UDim2.fromScale(0.5, 0.5)})
+        SoundEngine.play("open")
+    else
+        tween(Backdrop, 0.16, {BackgroundTransparency = 1})
+        tween(Window, 0.16, {Position = UDim2.fromScale(0.5, 0.53)})
+        SoundEngine.play("close")
+        task.delay(State.ReducedMotion and 0 or 0.17, function()
+            if not State.Visible then
+                Window.Visible = false
+                Backdrop.Visible = false
+                local camera = workspace.CurrentCamera
+                local isPhone = camera and camera.ViewportSize.X < 700
+                MobileDock.Visible = State.MobileDockEnabled and isPhone
+            end
+        end)
+    end
+end
+
+MinimizeButton.MouseEnter:Connect(function()
+    SoundEngine.play("hover")
+end)
+MinimizeButton.Activated:Connect(function()
+    SoundEngine.play("click")
+    setVisible(false)
+end)
+
+MobileDock.Activated:Connect(function()
+    SoundEngine.play("open")
+    setVisible(true)
+end)
+MobileDock.MouseEnter:Connect(function()
+    SoundEngine.play("hover")
+end)
+
+track(UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+
+    if input.KeyCode == CONFIG.ToggleKey then
+        setVisible(not State.Visible)
+    elseif input.KeyCode == Enum.KeyCode.Escape and State.Visible then
+        setVisible(false)
+    end
+end))
+
+--// CHARACTER LIFECYCLE ----------------------------------------------------
+
+local function applyCharacterSettings(character)
+    local humanoid = character:WaitForChild("Humanoid", 8)
+    if not humanoid then return end
+
+    if State.WalkSpeedEnabled then
+        humanoid.WalkSpeed = State.WalkSpeedValue
+    else
+        humanoid.WalkSpeed = CONFIG.DefaultWalkSpeed
+    end
+
+    humanoid.UseJumpPower = true
+    if State.JumpEnabled then
+        humanoid.JumpPower = State.JumpValue
+    else
+        humanoid.JumpPower = CONFIG.DefaultJumpPower
+    end
+
+    StateStat.SetValue("ACTIVE")
+    StateStat.SetHint("Character humanoid detected")
+end
+
+track(LocalPlayer.CharacterAdded:Connect(function(character)
+    StateStat.SetValue("LOADING")
+    StateStat.SetHint("Waiting for character")
+    task.spawn(applyCharacterSettings, character)
+end))
+
+track(LocalPlayer.CharacterRemoving:Connect(function()
+    StateStat.SetValue("RESPAWNING")
+    StateStat.SetHint("Character is being removed")
+end))
+
+--// LIVE STATUS ------------------------------------------------------------
+
+local frameCounter = 0
+local elapsed = 0
+
+track(RunService.RenderStepped:Connect(function(deltaTime)
+    frameCounter += 1
+    elapsed += deltaTime
+
+    if elapsed >= 1 then
+        local fps = math.floor(frameCounter / elapsed + 0.5)
+        FPSStat.SetValue(tostring(fps) .. " FPS")
+        frameCounter = 0
+        elapsed = 0
+    end
+end))
+
+track(RunService.Heartbeat:Connect(function()
+    local humanoid = getHumanoid()
+    if humanoid then
+        if State.WalkSpeedEnabled and humanoid.WalkSpeed ~= State.WalkSpeedValue then
+            humanoid.WalkSpeed = State.WalkSpeedValue
+        end
+
+        if State.JumpEnabled and humanoid.JumpPower ~= State.JumpValue then
+            humanoid.UseJumpPower = true
+            humanoid.JumpPower = State.JumpValue
+        end
+    end
+
+    local camera = workspace.CurrentCamera
+    if camera and State.FOVEnabled and camera.FieldOfView ~= State.FOVValue then
+        camera.FieldOfView = State.FOVValue
+    end
+end))
+
+--// CAMERA AND VIEWPORT TRACKING -------------------------------------------
+
+local function bindCamera(camera)
+    if not camera then return end
+    updateResponsive()
+    track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsive))
+end
+
+if workspace.CurrentCamera then
+    bindCamera(workspace.CurrentCamera)
+end
+
+track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    bindCamera(workspace.CurrentCamera)
+end))
+
+--// CLEANUP ----------------------------------------------------------------
+
+local function cleanup()
+    disconnectAll(State.Connections)
+
+    local humanoid = getHumanoid()
+    if humanoid then
+        humanoid.WalkSpeed = CONFIG.DefaultWalkSpeed
+        humanoid.UseJumpPower = true
+        humanoid.JumpPower = CONFIG.DefaultJumpPower
+    end
+
+    local camera = workspace.CurrentCamera
+    if camera then
+        camera.FieldOfView = CONFIG.DefaultFOV
+    end
+
+    pcall(function()
+        local original = State.OriginalLighting
+        Lighting.Brightness = original.Brightness
+        Lighting.ClockTime = original.ClockTime
+        Lighting.Ambient = original.Ambient
+        Lighting.OutdoorAmbient = original.OutdoorAmbient
+        Lighting.GlobalShadows = original.GlobalShadows
+        Lighting.ExposureCompensation = original.ExposureCompensation
+    end)
+end
+
+ScreenGui.Destroying:Connect(cleanup)
+
+--// INITIALIZATION ---------------------------------------------------------
+
+selectPage("Overview")
+updateResponsive()
+
+local character = getCharacter()
+if character then
+    task.spawn(applyCharacterSettings, character)
+else
+    StateStat.SetValue("WAITING")
+    StateStat.SetHint("Waiting for character spawn")
+end
+
+safeNotify("ORBITAL", "Control system initialized. Press RightShift to toggle.", 4)
+
+-- Small decorative status pulse.
+task.spawn(function()
+    while ScreenGui.Parent do
+        if State.ReducedMotion then
+            StatusDot.BackgroundTransparency = 0
+            task.wait(1)
+        else
+            tween(StatusDot, 0.7, {BackgroundTransparency = 0.65})
+            task.wait(0.7)
+            tween(StatusDot, 0.7, {BackgroundTransparency = 0})
+            task.wait(0.7)
+        end
+    end
+end)
+
+-- End of ORBITAL Control System.
